@@ -153,17 +153,34 @@ function makeMediaRecorder(){
   mediaRecorder.onstop=async()=>{
     if(pendingCameraSwitch){
       const nextFacing=pendingCameraSwitch;pendingCameraSwitch=null;
-      const audioTracks=cameraStream?.getAudioTracks()||[];
-      cameraStream?.getVideoTracks().forEach(t=>t.stop());
       try{
-        const nextStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:nextFacing}},audio:false});
-        cameraStream=new MediaStream([...nextStream.getVideoTracks(),...audioTracks]);
-        cameraFacingMode=nextFacing;$('cameraPreview').srcObject=cameraStream;
+        // Release every old track before asking Android for the other physical lens.
+        cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;
+        let nextStream;
+        try{
+          nextStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{exact:nextFacing}},audio:true});
+        }catch(firstError){
+          // Some Android devices expose rear cameras only by deviceId.
+          const devices=await navigator.mediaDevices.enumerateDevices();
+          const cams=devices.filter(d=>d.kind==='videoinput');
+          const target=cams.find(d=>nextFacing==='environment'?/back|rear|environment|world/i.test(d.label):/front|user|facetime/i.test(d.label));
+          if(!target)throw firstError;
+          nextStream=await navigator.mediaDevices.getUserMedia({video:{deviceId:{exact:target.deviceId}},audio:true});
+        }
+        cameraStream=nextStream;cameraFacingMode=nextFacing;
+        $('cameraPreview').srcObject=cameraStream;
         $('cameraPreview').style.transform=cameraFacingMode==='user'?'scaleX(-1)':'none';
-        makeMediaRecorder();mediaRecorder.start(1000);cameraSwitchBusy=false;setRecordingStatus('● Recording',true);$('recordingMessage').textContent=(cameraFacingMode==='user'?'Front':'Back')+' camera selected. Recording continues.';
+        await $('cameraPreview').play().catch(()=>{});
+        makeMediaRecorder();mediaRecorder.start(1000);
+        cameraSwitchBusy=false;$('flipCamera').disabled=false;
+        setRecordingStatus('● Recording',true);
+        $('recordingMessage').textContent=(cameraFacingMode==='user'?'Front':'Back')+' camera active. Recording has resumed.';
       }catch(err){
-        cameraSwitchBusy=false;audioTracks.forEach(t=>t.stop());cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;
-        setRecordingStatus('Camera unavailable');$('recordingMessage').textContent='The camera could not be reopened. Stop and restart the turn to continue recording.';$('flipCamera').classList.add('hidden');
+        cameraSwitchBusy=false;$('flipCamera').disabled=false;
+        cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;
+        setRecordingStatus('Camera unavailable');
+        $('recordingMessage').textContent='Could not open the '+(nextFacing==='environment'?'back':'front')+' camera. Check camera permission and try again. '+(err.message||'');
+        $('flipCamera').classList.add('hidden');
       }
       return;
     }
@@ -205,12 +222,13 @@ async function flipCamera(){
   cameraSwitchBusy=true;$('flipCamera').disabled=true;$('recordingMessage').textContent='Switching camera…';
   try{
     pendingCameraSwitch=nextFacing;
-    $('flipCamera').textContent=nextFacing==='user'?'↻ Use back camera':'↻ Use front camera';
+    $('flipCamera').disabled=true;
+    $('recordingMessage').textContent='Switching to '+(nextFacing==='environment'?'back':'front')+' camera…';
     mediaRecorder.stop();
   }catch(err){
-    pendingCameraSwitch?.getTracks().forEach(t=>t.stop());pendingCameraSwitch=null;cameraSwitchBusy=false;
+    pendingCameraSwitch=null;cameraSwitchBusy=false;$('flipCamera').disabled=false;
     $('recordingMessage').textContent='Could not switch camera. Check that camera permission is allowed and try again.';
-  }finally{$('flipCamera').disabled=false}
+  }
 }
 $('flipCamera').onclick=flipCamera;
 function stopCameraRecording(){
