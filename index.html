@@ -150,16 +150,21 @@ function setRecordingStatus(message,live=false){$('recordingStatus').textContent
 function makeMediaRecorder(){
   mediaRecorder=new MediaRecorder(cameraStream,recorderMimeType?{mimeType:recorderMimeType}:undefined);
   mediaRecorder.ondataavailable=e=>{if(e.data&&e.data.size)recordedChunks.push(e.data)};
-  mediaRecorder.onstop=()=>{
+  mediaRecorder.onstop=async()=>{
     if(pendingCameraSwitch){
-      const nextStream=pendingCameraSwitch;pendingCameraSwitch=null;
+      const nextFacing=pendingCameraSwitch;pendingCameraSwitch=null;
       const audioTracks=cameraStream?.getAudioTracks()||[];
       cameraStream?.getVideoTracks().forEach(t=>t.stop());
-      cameraStream=new MediaStream([...nextStream.getVideoTracks(),...audioTracks]);
-      $('cameraPreview').srcObject=cameraStream;
-      $('cameraPreview').style.transform=cameraFacingMode==='user'?'scaleX(-1)':'none';
-      try{makeMediaRecorder();mediaRecorder.start(1000);cameraSwitchBusy=false;setRecordingStatus('● Recording',true);$('recordingMessage').textContent=(cameraFacingMode==='user'?'Front':'Back')+' camera selected. Recording continues.';}
-      catch(err){cameraSwitchBusy=false;$('recordingMessage').textContent='Camera switched, but recording could not resume. Stop and restart the turn.';setRecordingStatus('Recording paused');}
+      try{
+        const nextStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:nextFacing}},audio:false});
+        cameraStream=new MediaStream([...nextStream.getVideoTracks(),...audioTracks]);
+        cameraFacingMode=nextFacing;$('cameraPreview').srcObject=cameraStream;
+        $('cameraPreview').style.transform=cameraFacingMode==='user'?'scaleX(-1)':'none';
+        makeMediaRecorder();mediaRecorder.start(1000);cameraSwitchBusy=false;setRecordingStatus('● Recording',true);$('recordingMessage').textContent=(cameraFacingMode==='user'?'Front':'Back')+' camera selected. Recording continues.';
+      }catch(err){
+        cameraSwitchBusy=false;audioTracks.forEach(t=>t.stop());cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;
+        setRecordingStatus('Camera unavailable');$('recordingMessage').textContent='The camera could not be reopened. Stop and restart the turn to continue recording.';$('flipCamera').classList.add('hidden');
+      }
       return;
     }
     lastRecordingBlob=new Blob(recordedChunks,{type:recorderMimeType||'video/webm'});
@@ -199,9 +204,7 @@ async function flipCamera(){
   const nextFacing=cameraFacingMode==='user'?'environment':'user';
   cameraSwitchBusy=true;$('flipCamera').disabled=true;$('recordingMessage').textContent='Switching camera…';
   try{
-    const replacement=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:nextFacing}},audio:false});
-    if(!replacement.getVideoTracks().length)throw new Error('No video track returned');
-    pendingCameraSwitch=replacement;cameraFacingMode=nextFacing;
+    pendingCameraSwitch=nextFacing;
     $('flipCamera').textContent=nextFacing==='user'?'↻ Use back camera':'↻ Use front camera';
     mediaRecorder.stop();
   }catch(err){
