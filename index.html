@@ -145,73 +145,77 @@ $('manualCategoryBtn').onclick=()=>{
   if(createChallengeForCategory(category,'manual')){$('spinBtn').disabled=false;}
 };
 
-let cameraStream=null,mediaRecorder=null,recordedChunks=[],lastRecordingBlob=null,lastRecordingUrl=null,cameraFacingMode="user";
+let cameraStream=null,mediaRecorder=null,recordedChunks=[],lastRecordingBlob=null,lastRecordingUrl=null,cameraFacingMode="user",pendingCameraSwitch=null,cameraSwitchBusy=false,recorderMimeType='';
 function setRecordingStatus(message,live=false){$('recordingStatus').textContent=message;$('recordingStatus').classList.toggle('live',live)}
+function makeMediaRecorder(){
+  mediaRecorder=new MediaRecorder(cameraStream,recorderMimeType?{mimeType:recorderMimeType}:undefined);
+  mediaRecorder.ondataavailable=e=>{if(e.data&&e.data.size)recordedChunks.push(e.data)};
+  mediaRecorder.onstop=()=>{
+    if(pendingCameraSwitch){
+      const nextStream=pendingCameraSwitch;pendingCameraSwitch=null;
+      const audioTracks=cameraStream?.getAudioTracks()||[];
+      cameraStream?.getVideoTracks().forEach(t=>t.stop());
+      cameraStream=new MediaStream([...nextStream.getVideoTracks(),...audioTracks]);
+      $('cameraPreview').srcObject=cameraStream;
+      $('cameraPreview').style.transform=cameraFacingMode==='user'?'scaleX(-1)':'none';
+      try{makeMediaRecorder();mediaRecorder.start(1000);cameraSwitchBusy=false;setRecordingStatus('● Recording',true);$('recordingMessage').textContent=(cameraFacingMode==='user'?'Front':'Back')+' camera selected. Recording continues.';}
+      catch(err){cameraSwitchBusy=false;$('recordingMessage').textContent='Camera switched, but recording could not resume. Stop and restart the turn.';setRecordingStatus('Recording paused');}
+      return;
+    }
+    lastRecordingBlob=new Blob(recordedChunks,{type:recorderMimeType||'video/webm'});
+    if(lastRecordingUrl)URL.revokeObjectURL(lastRecordingUrl);
+    lastRecordingUrl=URL.createObjectURL(lastRecordingBlob);
+    $('saveRecording').classList.remove('hidden');$('shareRecording').classList.remove('hidden');
+    $('recordingMessage').textContent='Recording ready. Save the video to your device, or use Share to send it to Google Photos/Gallery if available.';
+    cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;
+    $('cameraPreview').srcObject=null;$('flipCamera').classList.add('hidden');
+    setRecordingStatus('Recording saved locally');$('stopRecording').classList.add('hidden');
+  };
+}
 async function startCameraRecording(){
-  $('cameraPanel').classList.remove('hidden');
-  $('recordingMessage').textContent='Requesting camera permission…';
+  $('cameraPanel').classList.remove('hidden');$('recordingMessage').textContent='Requesting camera permission…';
   $('saveRecording').classList.add('hidden');$('shareRecording').classList.add('hidden');
-  lastRecordingBlob=null;recordedChunks=[];
-  if(!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder==='undefined'){
-    setRecordingStatus('Not supported');
-    $('recordingMessage').textContent='Camera recording is not supported in this browser. The game timer will continue normally.';
-    return;
+  lastRecordingBlob=null;recordedChunks=[];pendingCameraSwitch=null;cameraSwitchBusy=false;
+  if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
+    setRecordingStatus('Not supported');$('recordingMessage').textContent='Camera recording is not supported in this browser. The game timer will continue normally.';return;
   }
   try{
     cameraFacingMode='user';
     cameraStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:cameraFacingMode}},audio:true});
-    $('cameraPreview').srcObject=cameraStream;
-    $('cameraPreview').style.transform='scaleX(-1)';
-    $('flipCamera').textContent='↻ Use back camera';
-    $('flipCamera').classList.remove('hidden');
-    const mimeType=['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t));
-    mediaRecorder=new MediaRecorder(cameraStream,mimeType?{mimeType}:undefined);
-    mediaRecorder.ondataavailable=e=>{if(e.data&&e.data.size)recordedChunks.push(e.data)};
-    mediaRecorder.onstop=()=>{
-      lastRecordingBlob=new Blob(recordedChunks,{type:mediaRecorder.mimeType||'video/webm'});
-      if(lastRecordingUrl)URL.revokeObjectURL(lastRecordingUrl);
-      lastRecordingUrl=URL.createObjectURL(lastRecordingBlob);
-      $('saveRecording').classList.remove('hidden');
-      $('shareRecording').classList.remove('hidden');
-      $('recordingMessage').textContent='Recording ready. Save the video to your device, or use Share to send it to Google Photos/Gallery if available.';
-      cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;
-      $('cameraPreview').srcObject=null;
-      $('flipCamera').classList.add('hidden');
-      setRecordingStatus('Recording saved locally');
-      $('stopRecording').classList.add('hidden');
-    };
-    mediaRecorder.start(1000);
-    setRecordingStatus('● Recording',true);
-    $('recordingMessage').textContent='Recording is in progress.';
+    $('cameraPreview').srcObject=cameraStream;$('cameraPreview').style.transform='scaleX(-1)';
+    $('flipCamera').textContent='↻ Use back camera';$('flipCamera').classList.remove('hidden');
+    recorderMimeType=['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm'].find(t=>MediaRecorder.isTypeSupported(t))||'';
+    makeMediaRecorder();mediaRecorder.start(1000);
+    setRecordingStatus('● Recording',true);$('recordingMessage').textContent='Recording is in progress.';
     $('stopRecording').classList.remove('hidden');
   }catch(err){
     setRecordingStatus('Camera unavailable');
-    $('recordingMessage').textContent=err.name==='NotAllowedError'
-      ?'Camera/microphone permission was denied. Allow camera access in Chrome settings and try again.'
-      :'Could not start camera. Use HTTPS and allow camera/microphone permissions. The game timer will continue.';
-    cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;
-    $('flipCamera').classList.add('hidden');
+    $('recordingMessage').textContent=err.name==='NotAllowedError'?'Camera/microphone permission was denied. Allow camera access in Chrome settings and try again.':'Could not start camera. Use HTTPS and allow camera/microphone permissions. The game timer will continue.';
+    cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;$('flipCamera').classList.add('hidden');
   }
 }
 async function flipCamera(){
-  if(!cameraStream || !cameraStream.getVideoTracks().length)return;
+  if(!cameraStream||!mediaRecorder||mediaRecorder.state!=='recording'||cameraSwitchBusy)return;
   const nextFacing=cameraFacingMode==='user'?'environment':'user';
-  const track=cameraStream.getVideoTracks()[0];
+  cameraSwitchBusy=true;$('flipCamera').disabled=true;$('recordingMessage').textContent='Switching camera…';
   try{
-    await track.applyConstraints({facingMode:{exact:nextFacing}});
-    cameraFacingMode=nextFacing;
-    $('cameraPreview').style.transform=nextFacing==='user'?'scaleX(-1)':'none';
+    const replacement=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:nextFacing}},audio:false});
+    if(!replacement.getVideoTracks().length)throw new Error('No video track returned');
+    pendingCameraSwitch=replacement;cameraFacingMode=nextFacing;
     $('flipCamera').textContent=nextFacing==='user'?'↻ Use back camera':'↻ Use front camera';
-    $('recordingMessage').textContent=nextFacing==='user'?'Front camera selected. Recording continues.':'Back camera selected. Recording continues.';
+    mediaRecorder.stop();
   }catch(err){
-    $('recordingMessage').textContent='This phone/browser cannot switch cameras during recording. Stop the recording and start a new turn to choose another camera.';
-  }
+    pendingCameraSwitch?.getTracks().forEach(t=>t.stop());pendingCameraSwitch=null;cameraSwitchBusy=false;
+    $('recordingMessage').textContent='Could not switch camera. Check that camera permission is allowed and try again.';
+  }finally{$('flipCamera').disabled=false}
 }
 $('flipCamera').onclick=flipCamera;
 function stopCameraRecording(){
+  pendingCameraSwitch?.getTracks().forEach(t=>t.stop());pendingCameraSwitch=null;cameraSwitchBusy=false;
   if(mediaRecorder&&mediaRecorder.state!=='inactive'){mediaRecorder.stop()}
   else{
     cameraStream?.getTracks().forEach(t=>t.stop());cameraStream=null;
+    $('flipCamera').classList.add('hidden');
     if(!$('cameraPanel').classList.contains('hidden'))setRecordingStatus('Camera off');
   }
 }
